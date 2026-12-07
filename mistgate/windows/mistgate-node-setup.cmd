@@ -333,7 +333,10 @@ function Find-Plink {
   $candidates = New-Object System.Collections.Generic.List[string]
   $command = Get-Command plink.exe -ErrorAction SilentlyContinue
   if ($command) { $candidates.Add($command.Source) }
-  $candidates.Add((Join-Path $PSScriptRoot 'plink.exe'))
+  $selfDirectory = Split-Path -Parent $script:SelfPath
+  if (-not [string]::IsNullOrWhiteSpace($selfDirectory)) {
+    $candidates.Add((Join-Path $selfDirectory 'plink.exe'))
+  }
   if ($env:ProgramFiles) { $candidates.Add((Join-Path $env:ProgramFiles 'PuTTY\plink.exe')) }
   $programFilesX86 = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
   if ($programFilesX86) { $candidates.Add((Join-Path $programFilesX86 'PuTTY\plink.exe')) }
@@ -442,7 +445,7 @@ function Select-KeyFromDirectory {
     Write-Host ("  [{0}] {1}" -f ($index + 1), $files[$index].Name)
   }
   $answer = Read-Host 'Номер ключа (Enter = отмена)'
-  if ($answer -notmatch '^\d+$') { return $null }
+  if ($null -eq $answer -or $answer -notmatch '^\d+$') { return $null }
   $number = [int]$answer
   if ($number -lt 1 -or $number -gt $files.Count) { return $null }
   return $files[$number - 1].FullName
@@ -468,6 +471,7 @@ function Read-KeyObject {
 
   while ($true) {
     $answer = Read-Host $Prompt
+    if ($null -eq $answer) { Fail 'Нет ввода ключа: запустите .cmd в обычном окне консоли.' }
     if ([string]::IsNullOrWhiteSpace($answer)) {
       $fromClipboard = Read-KeyFromClipboard
       if ($fromClipboard) {
@@ -776,10 +780,14 @@ function Show-Recovery {
 function Invoke-Main {
   New-Item -ItemType Directory -Force -Path $script:OutDir | Out-Null
   $script:LogFile = Join-Path $script:OutDir ('mistgate-node-{0}.log' -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+  # BOM один раз, чтобы Блокнот и Get-Content видели UTF-8.
+  [IO.File]::WriteAllText($script:LogFile, '', (New-Object System.Text.UTF8Encoding($true)))
 
   Write-Log STEP 'Mistgate node setup'
   Write-Log INFO "Лог: $script:LogFile"
   Write-Log INFO "Env-файл будет сохранён в: $script:OutDir"
+  Write-Log INFO "Скрипт: $script:SelfPath"
+  Write-Log INFO "Репозиторий: $script:RepoRoot"
 
   if (-not (Test-Path -LiteralPath $script:SetupScript -PathType Leaf)) {
     Fail "Не найден $script:SetupScript. Запускайте скрипт из репозитория ubuntu-scripts."
@@ -798,7 +806,9 @@ function Invoke-Main {
 
   Write-Log STEP 'Параметры сервера'
   do {
-    $Address = ([string](Read-Host 'IPv4 сервера')).Trim()
+    $answer = Read-Host 'IPv4 сервера'
+    if ($null -eq $answer) { Fail 'Нет ввода IPv4: запустите .cmd в обычном окне консоли.' }
+    $Address = $answer.Trim()
     if (-not (Test-IPv4 $Address)) { Write-Log WARN 'Это не IPv4-адрес.' }
   } while (-not (Test-IPv4 $Address))
 
@@ -812,6 +822,7 @@ function Invoke-Main {
   }
 
   $secure = Read-Host 'Текущий пароль root (ввод скрыт)' -AsSecureString
+  if ($null -eq $secure) { Fail 'Нет ввода пароля root.' }
   $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
   try {
     $rootPassword = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
@@ -835,7 +846,9 @@ function Invoke-Main {
   Write-Log STEP 'Имена и порты'
   $suggestedName = 'node-' + $Address.Replace('.', '-')
   do {
-    $ServerName = ([string](Read-Host ("Имя сервера [{0}]" -f $suggestedName))).Trim()
+    $answer = Read-Host ("Имя сервера [{0}]" -f $suggestedName)
+    if ($null -eq $answer) { Fail 'Нет ввода имени сервера.' }
+    $ServerName = $answer.Trim()
     if ([string]::IsNullOrWhiteSpace($ServerName)) { $ServerName = $suggestedName }
     if (-not (Test-ServerName $ServerName)) { Write-Log WARN 'Имя должно быть корректным hostname.' }
   } while (-not (Test-ServerName $ServerName))
@@ -1089,6 +1102,7 @@ try {
   $exitCode = Invoke-Main
 } catch {
   Write-Log ERROR $_.Exception.Message
+  if ($_.ScriptStackTrace) { Add-LogLine $_.ScriptStackTrace }
   Show-Recovery
   $exitCode = 1
 }
