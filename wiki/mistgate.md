@@ -359,9 +359,10 @@ sshd to that port; a provider firewall that still blocks it makes the server unr
 the setup succeeded. The node profile adds `80/tcp` and `443/tcp`; also allow `443/udp` if you plan to
 use Hysteria2.
 
-The first connection trusts the server's SSH host key on first use (TOFU); compare the fingerprint in
-the log with the provider console if that matters. The current root password stops working when the
-script finishes; the new one is in the env file. The log does not contain passwords.
+The first connection accepts the server's SSH host key on first use (TOFU) and logs its `SHA256:`
+fingerprint; if PuTTY already has a different key for this host, the script stops instead of
+overwriting it. The current root password stops working when the script finishes; the new one is in
+the env file. The log does not contain passwords.
 
 Then continue in the panel: **Nodes → Add node**, the IPv4 address, `PORT_SSH`, login `deploy`, method
 **Ключ панели** (or the manual command). Decoy sites are uploaded per node in **Сервер → Сайт-ширма**.

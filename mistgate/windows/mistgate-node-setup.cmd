@@ -312,12 +312,17 @@ function Invoke-Plink {
     [string]$WaitMarker,
     [scriptblock]$OnMarker,
     [switch]$KeepStdinOpen,
-    [switch]$TrustHostKey
+    [string]$HostKey,
+    [switch]$Quiet
   )
 
   $parts = New-Object System.Collections.Generic.List[string]
-  if (-not $TrustHostKey) { $parts.Add('-batch') }
+  $parts.Add('-batch')
   $parts.Add('-T')
+  if (-not [string]::IsNullOrWhiteSpace($HostKey)) {
+    $parts.Add('-hostkey')
+    $parts.Add((Quote-Arg $HostKey))
+  }
   $parts.Add('-P')
   $parts.Add((Quote-Arg ([string]$Port)))
   $parts.Add('-pw')
@@ -326,7 +331,7 @@ function Invoke-Plink {
   $parts.Add($RemoteCommand)
 
   return Invoke-Logged -Exe $Plink -Arguments ($parts -join ' ') -StdIn $StdIn `
-    -WaitMarker $WaitMarker -OnMarker $OnMarker -KeepStdinOpen:$KeepStdinOpen
+    -WaitMarker $WaitMarker -OnMarker $OnMarker -KeepStdinOpen:$KeepStdinOpen -Quiet:$Quiet
 }
 
 function Find-Plink {
@@ -669,10 +674,32 @@ echo "PF_NFT=$(command -v nft >/dev/null 2>&1 && echo yes || echo no)"
 echo "PF_IPV6=$([ -f /proc/net/if_inet6 ] && echo yes || echo no)"
 '@
 
+  $hostKey = ''
   $code = Invoke-Plink -Plink $Plink -Target $Target -Port $Port -Password $Password `
-    -RemoteCommand 'bash -s' -StdIn ($preflightScript + "`n")
+    -RemoteCommand 'bash -s' -StdIn ($preflightScript + "`n") -Quiet
   if ($code -ne 0) {
-    Fail "Предварительная проверка не удалась (код $code). Проверьте пароль root и порт."
+    $joined = $script:LastOutput -join "`n"
+    if ($joined -match 'POTENTIAL SECURITY BREACH|does not match the one|host key does not match') {
+      Fail ('SSH host key сервера не совпал с сохранённым в PuTTY. ' +
+        'Возможен MITM; проверьте сервер и кеш PuTTY.')
+    }
+    if ($joined -match 'not cached') {
+      foreach ($line in $script:LastOutput) {
+        if ($line -match '(SHA256:[A-Za-z0-9+/]+=*)') {
+          $hostKey = $Matches[1]
+          break
+        }
+      }
+    }
+    if ([string]::IsNullOrWhiteSpace($hostKey)) {
+      Fail "Предварительная проверка не удалась (код $code). Проверьте пароль root и порт."
+    }
+    Write-Log INFO "SSH host key сервера: $hostKey"
+    $code = Invoke-Plink -Plink $Plink -Target $Target -Port $Port -Password $Password `
+      -HostKey $hostKey -RemoteCommand 'bash -s' -StdIn ($preflightScript + "`n")
+    if ($code -ne 0) {
+      Fail "SSH-вход не удался (код $code). Проверьте пароль root и порт."
+    }
   }
 
   $data = @{}
@@ -684,6 +711,7 @@ echo "PF_IPV6=$([ -f /proc/net/if_inet6 ] && echo yes || echo no)"
   if ($data.ContainsKey('FAIL')) {
     Fail 'SSH-вход выполнен, но пользователь не root. Нужен root.'
   }
+  $data['__HostKey'] = $hostKey
   return $data
 }
 
@@ -871,14 +899,11 @@ function Invoke-Main {
 
   Write-Log STEP 'Подключение и проверка сервера'
   Write-Log INFO "Первый вход: root@$Address`:$InitialPort"
-  Write-Log WARN 'При первом подключении plink запомнит SSH-отпечаток сервера (TOFU).'
-  $trustCode = Invoke-Plink -Plink $plink -Target ("root@{0}" -f $Address) -Port $InitialPort `
-    -Password $rootPassword -RemoteCommand 'exit' -StdIn "y`n" -TrustHostKey
-  if ($trustCode -ne 0) {
-    Fail "Не удалось войти по SSH (код $trustCode). Проверьте IPv4, порт и пароль root."
-  }
+  Write-Log INFO 'Первый SSH-отпечаток принимается по TOFU и пишется в лог.'
 
   $pre = Get-Preflight -Plink $plink -Target ("root@{0}" -f $Address) -Port $InitialPort -Password $rootPassword
+  $hostKey = ''
+  if ($pre.ContainsKey('__HostKey')) { $hostKey = [string]$pre['__HostKey'] }
   $osId = $pre['OS_ID']
   $osVersion = $pre['OS_VERSION']
   $architecture = $pre['ARCH']
@@ -969,7 +994,7 @@ function Invoke-Main {
 
   Write-Log STEP 'Установка (это может занять несколько минут)'
   $code = Invoke-Plink -Plink $plink -Target ("root@{0}" -f $Address) -Port $InitialPort `
-    -Password $rootPassword -RemoteCommand 'bash -s' -StdIn $payload `
+    -Password $rootPassword -HostKey $hostKey -RemoteCommand 'bash -s' -StdIn $payload `
     -WaitMarker 'MG_PANEL_KEY_PROMPT' -OnMarker $panelKeyPrompt -KeepStdinOpen
   if ($code -ne 0) {
     Fail "setup-ubuntu.sh завершился с кодом $code. Смотрите лог: $script:LogFile"
