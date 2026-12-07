@@ -45,6 +45,12 @@ $script:SelfTest = $cliArgs -contains '-SelfTest'
 $script:AssumeYes = $cliArgs -contains '-AssumeYes'
 
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+# chcp 65001 даёт Console.InputEncoding с BOM; Process.StandardInput пишет его в stdin.
+try {
+  [Console]::InputEncoding = $script:Utf8NoBom
+  [Console]::OutputEncoding = $script:Utf8NoBom
+  $OutputEncoding = $script:Utf8NoBom
+} catch { }
 $script:SelfPath = $env:MG_SELF
 if ([string]::IsNullOrWhiteSpace($script:SelfPath)) { $script:SelfPath = $PSCommandPath }
 if ([string]::IsNullOrWhiteSpace($script:SelfPath)) {
@@ -674,9 +680,11 @@ echo "PF_NFT=$(command -v nft >/dev/null 2>&1 && echo yes || echo no)"
 echo "PF_IPV6=$([ -f /proc/net/if_inet6 ] && echo yes || echo no)"
 '@
 
+  $preflightBody = ($preflightScript + "`n").Replace("`r`n", "`n").Replace("`r", "`n")
+
   $hostKey = ''
   $code = Invoke-Plink -Plink $Plink -Target $Target -Port $Port -Password $Password `
-    -RemoteCommand 'bash -s' -StdIn ($preflightScript + "`n") -Quiet
+    -RemoteCommand 'bash -s' -StdIn $preflightBody -Quiet
   if ($code -ne 0) {
     $joined = $script:LastOutput -join "`n"
     if ($joined -match 'POTENTIAL SECURITY BREACH|does not match the one|host key does not match') {
@@ -696,7 +704,7 @@ echo "PF_IPV6=$([ -f /proc/net/if_inet6 ] && echo yes || echo no)"
     }
     Write-Log INFO "SSH host key сервера: $hostKey"
     $code = Invoke-Plink -Plink $Plink -Target $Target -Port $Port -Password $Password `
-      -HostKey $hostKey -RemoteCommand 'bash -s' -StdIn ($preflightScript + "`n")
+      -HostKey $hostKey -RemoteCommand 'bash -s' -StdIn $preflightBody
     if ($code -ne 0) {
       Fail "SSH-вход не удался (код $code). Проверьте пароль root и порт."
     }
