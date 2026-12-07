@@ -304,8 +304,8 @@ It asks for:
 
 * the server IPv4 address;
 * the current SSH port (default `22`) and the current root password;
-* the deploy public key: an index from the keys found in `D:\ssh`, a path to a `.pub` file, or a
-  pasted `ssh-ed25519 ...` line;
+* the deploy public key: a path to a `.pub` file, a folder with keys, a pasted `ssh-ed25519 ...`
+  line, or Enter to take it from the clipboard. No folder is assumed;
 * the server name (default `node-<ip-with-dashes>`);
 * the new SSH port (Enter = random `10001-65535`);
 * optionally, the panel public key from **Nodes → Add node → Ключ панели**.

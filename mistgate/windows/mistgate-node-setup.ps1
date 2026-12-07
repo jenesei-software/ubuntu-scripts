@@ -5,9 +5,9 @@
 
 .DESCRIPTION
   Скрипт спрашивает IPv4, текущий пароль root и порт, берёт публичный ключ
-  из папки с ключами, генерирует новые пароли и новый SSH-порт, загружает
-  ubuntu/setup-ubuntu.sh на сервер, запускает его с профилем MISTGATE_ROLE=node
-  и сохраняет готовый env-файл с доступом.
+  из .pub-файла, буфера обмена или вставленной строки, генерирует новые пароли
+  и новый SSH-порт, загружает ubuntu/setup-ubuntu.sh на сервер, запускает его
+  с профилем MISTGATE_ROLE=node и сохраняет готовый env-файл с доступом.
 
   Всё, что меняется на сервере, делает существующий ubuntu/setup-ubuntu.sh.
   Этот скрипт только собирает значения, передаёт их по SSH и проверяет вход.
@@ -15,13 +15,15 @@
 .NOTES
   Запускать через mistgate-node-setup.cmd из этой же папки.
   Нужен PuTTY plink.exe; если его нет, скрипт предложит скачать официальный.
+  Необязательные параметры: -KeyPath <файл или папка> заранее задаёт ключ,
+  -Address, -ServerName, -InitialPort и -AssumeYes пропускают часть вопросов.
 #>
 [CmdletBinding()]
 param(
   [string]$Address,
   [int]$InitialPort = 22,
   [string]$ServerName,
-  [string]$KeyPath = 'D:\ssh',
+  [string]$KeyPath,
   [string]$PanelPublicKey,
   [switch]$AssumeYes,
   [switch]$SelfTest
@@ -323,81 +325,112 @@ function Find-Plink {
   return $local
 }
 
+function New-KeyObjectFromFile {
+  param([string]$Path)
+  $line = Get-Content -LiteralPath $Path -TotalCount 1
+  if ($null -eq $line) { return $null }
+  $line = ([string]$line).Trim()
+  if (-not (Test-PublicKey $line)) { return $null }
+  return [pscustomobject]@{
+    Line = $line
+    SourceFile = (Resolve-Path -LiteralPath $Path).Path
+  }
+}
+
+function New-KeyObjectFromText {
+  param([string]$Text)
+  $value = $Text.Trim().Trim('"')
+  if (Test-PublicKey $value) {
+    return [pscustomobject]@{ Line = $value; SourceFile = $null }
+  }
+  if (Test-Path -LiteralPath $value -PathType Leaf) {
+    return (New-KeyObjectFromFile $value)
+  }
+  return $null
+}
+
+function Read-KeyFromClipboard {
+  try {
+    $text = Get-Clipboard -Raw -ErrorAction Stop
+  } catch {
+    return $null
+  }
+  if ([string]::IsNullOrWhiteSpace($text)) { return $null }
+
+  $trimmed = $text.Trim().Trim('"')
+  if ($trimmed -notmatch "[`r`n]" -and (Test-Path -LiteralPath $trimmed -PathType Leaf)) {
+    $fromFile = New-KeyObjectFromFile $trimmed
+    if ($fromFile) { return $fromFile }
+  }
+
+  foreach ($line in ($text -split "`r?`n")) {
+    $candidate = $line.Trim()
+    if (Test-PublicKey $candidate) {
+      return [pscustomobject]@{ Line = $candidate; SourceFile = $null }
+    }
+  }
+  return $null
+}
+
+function Select-KeyFromDirectory {
+  param([string]$Directory)
+  $files = @(Get-ChildItem -LiteralPath $Directory -Filter '*.pub' -File -ErrorAction SilentlyContinue |
+    Sort-Object Name)
+  if ($files.Count -eq 0) {
+    Write-Log WARN "В папке нет *.pub: $Directory"
+    return $null
+  }
+
+  Write-Host "SSH-ключи в $Directory`:"
+  for ($index = 0; $index -lt $files.Count; $index++) {
+    Write-Host ("  [{0}] {1}" -f ($index + 1), $files[$index].Name)
+  }
+  $answer = Read-Host 'Номер ключа (Enter = отмена)'
+  if ($answer -notmatch '^\d+$') { return $null }
+  $number = [int]$answer
+  if ($number -lt 1 -or $number -gt $files.Count) { return $null }
+  return $files[$number - 1].FullName
+}
+
 function Read-KeyObject {
   param(
     [string]$HintPath,
-    [string]$Prompt,
-    [switch]$Optional
+    [string]$Prompt
   )
 
-  $listing = @()
-  if (-not [string]::IsNullOrWhiteSpace($HintPath) -and
-    (Test-Path -LiteralPath $HintPath -PathType Container)) {
-    $listing = @(Get-ChildItem -LiteralPath $HintPath -Filter '*.pub' -File -ErrorAction SilentlyContinue |
-      Sort-Object Name)
+  if (-not [string]::IsNullOrWhiteSpace($HintPath)) {
+    if (Test-Path -LiteralPath $HintPath -PathType Leaf) {
+      $fromFile = New-KeyObjectFromFile $HintPath
+      if ($fromFile) { return $fromFile }
+      Fail "В $HintPath нет OpenSSH public key."
+    }
+    if (Test-Path -LiteralPath $HintPath -PathType Container) {
+      $selected = Select-KeyFromDirectory $HintPath
+      if ($selected) { return (New-KeyObjectFromFile $selected) }
+    }
   }
 
   while ($true) {
-    if ($listing.Count -gt 0) {
-      Write-Host "SSH-ключи в $HintPath`:"
-      for ($index = 0; $index -lt $listing.Count; $index++) {
-        Write-Host ("  [{0}] {1}" -f ($index + 1), $listing[$index].FullName)
-      }
-      Write-Host '  [0] вставить ключ вручную'
-    }
-
     $answer = Read-Host $Prompt
     if ([string]::IsNullOrWhiteSpace($answer)) {
-      if ($Optional) { return $null }
-      if ($listing.Count -eq 1) {
-        $answer = $listing[0].FullName
-      } else {
-        Write-Log WARN 'Укажите номер ключа, путь к .pub или вставьте строку ssh-...'
-        continue
+      $fromClipboard = Read-KeyFromClipboard
+      if ($fromClipboard) {
+        Write-Log OK 'Ключ взят из буфера обмена.'
+        return $fromClipboard
       }
+      Write-Log WARN 'В буфере обмена нет ключа. Вставьте строку ssh-... или укажите путь к .pub.'
+      continue
     }
 
-    $answer = $answer.Trim()
-    if ($answer -match '^\d+$') {
-      $number = [int]$answer
-      if ($number -ge 1 -and $number -le $listing.Count) {
-        $answer = $listing[$number - 1].FullName
-      } else {
-        continue
-      }
-    }
-
-    # Windows "Copy as path" wraps the path in double quotes.
     $answer = $answer.Trim().Trim('"')
-
-    $keyPattern = '^"?(ssh-(ed25519|rsa)|ecdsa-sha2-nistp(256|384|521)|' +
-      'sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)\s+AAAA'
-    if ($answer -match $keyPattern) {
-      $line = $answer.Trim('"')
-      if (Test-PublicKey $line) {
-        return [pscustomobject]@{ Line = $line; SourceFile = $null }
-      }
-      Write-Log WARN 'Это не похоже на OpenSSH public key.'
+    if (Test-Path -LiteralPath $answer -PathType Container) {
+      $selected = Select-KeyFromDirectory $answer
+      if ($selected) { return (New-KeyObjectFromFile $selected) }
       continue
     }
 
-    if (Test-Path -LiteralPath $answer -PathType Leaf) {
-      $line = Get-Content -LiteralPath $answer -TotalCount 1
-      if ($null -eq $line) {
-        Write-Log WARN "Файл пустой: $answer"
-        continue
-      }
-      $line = ([string]$line).Trim().Trim('"')
-      if (Test-PublicKey $line) {
-        return [pscustomobject]@{
-          Line = $line
-          SourceFile = (Resolve-Path -LiteralPath $answer).Path
-        }
-      }
-      Write-Log WARN "В файле нет OpenSSH public key: $answer"
-      continue
-    }
-
+    $fromText = New-KeyObjectFromText $answer
+    if ($fromText) { return $fromText }
     Write-Log WARN "Ключ не найден: $answer"
   }
 }
@@ -414,18 +447,33 @@ function Find-PrivateKey {
     if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
   }
 
-  if ([string]::IsNullOrWhiteSpace($HintPath) -or
-    -not (Test-Path -LiteralPath $HintPath -PathType Container)) {
-    return $null
+  $directories = New-Object System.Collections.Generic.List[string]
+  if ($SourceFile) {
+    $directories.Add((Split-Path -Parent $SourceFile))
+  }
+  if (-not [string]::IsNullOrWhiteSpace($HintPath)) {
+    if (Test-Path -LiteralPath $HintPath -PathType Container) {
+      $directories.Add($HintPath)
+    } elseif (Test-Path -LiteralPath $HintPath -PathType Leaf) {
+      $directories.Add((Split-Path -Parent $HintPath))
+    }
+  }
+  if ($env:USERPROFILE) {
+    $sshDirectory = Join-Path $env:USERPROFILE '.ssh'
+    if (Test-Path -LiteralPath $sshDirectory -PathType Container) {
+      $directories.Add($sshDirectory)
+    }
   }
 
   $wanted = Get-KeyBody $KeyLine
-  foreach ($publicFile in @(Get-ChildItem -LiteralPath $HintPath -Filter '*.pub' -File -ErrorAction SilentlyContinue)) {
-    $line = Get-Content -LiteralPath $publicFile.FullName -TotalCount 1
-    if ($null -eq $line) { continue }
-    if ((Get-KeyBody (([string]$line).Trim())) -ne $wanted) { continue }
-    $candidate = $publicFile.FullName.Substring(0, $publicFile.FullName.Length - 4)
-    if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+  foreach ($directory in @($directories | Select-Object -Unique)) {
+    foreach ($publicFile in @(Get-ChildItem -LiteralPath $directory -Filter '*.pub' -File -ErrorAction SilentlyContinue)) {
+      $line = Get-Content -LiteralPath $publicFile.FullName -TotalCount 1
+      if ($null -eq $line) { continue }
+      if ((Get-KeyBody (([string]$line).Trim())) -ne $wanted) { continue }
+      $candidate = $publicFile.FullName.Substring(0, $publicFile.FullName.Length - 4)
+      if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    }
   }
   return $null
 }
@@ -660,7 +708,7 @@ function Invoke-Main {
 
   Write-Log STEP 'Ключ для пользователя deploy'
   $deployKey = Read-KeyObject -HintPath $KeyPath `
-    -Prompt 'Ключ deploy (номер, путь к .pub или строка ssh-...)'
+    -Prompt 'Ключ deploy: путь к .pub, папка с ключами или строка ssh-... (Enter = буфер обмена)'
   Write-Log OK ("Ключ принят: {0}..." -f $deployKey.Line.Substring(0, [Math]::Min(32, $deployKey.Line.Length)))
   $privateKey = Find-PrivateKey -KeyLine $deployKey.Line -SourceFile $deployKey.SourceFile -HintPath $KeyPath
   if ($privateKey) {
@@ -875,6 +923,9 @@ function Invoke-SelfTest {
   Assert-Equal 'hostname no' ([string]$false) ([string](Test-ServerName '-node'))
   Assert-Equal 'key yes' ([string]$true) ([string](Test-PublicKey 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample user@host'))
   Assert-Equal 'key no' ([string]$false) ([string](Test-PublicKey 'not-a-key'))
+  $keyObject = New-KeyObjectFromText 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample user@host'
+  Assert-Equal 'key object' 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample user@host' $keyObject.Line
+  Assert-Equal 'key object has no file' ([string]$null) ([string]$keyObject.SourceFile)
   $password = New-RandomPassword 16
   Assert-Equal 'password length' '16' ([string]$password.Length)
   Assert-Equal 'password charset' ([string]$true) ([string]($password -cmatch '^[A-Za-z0-9]+$'))
