@@ -69,7 +69,10 @@ Service user model: [wiki/service-users.md](wiki/service-users.md)
 |   |-- env.example
 |   |-- check-setup.sh
 |   |-- setup-mistgate.sh
-|   `-- update-mistgate.sh
+|   |-- update-mistgate.sh
+|   `-- windows/
+|       |-- mistgate-node-setup.cmd
+|       `-- mistgate-node-setup.ps1
 |-- netdata/
 |   |-- env.example
 |   |-- check-setup.sh
@@ -326,6 +329,8 @@ Point the panel hostname directly at the server: node agents pin the panel CA, a
 Decoy sites for nodes are configured in the panel admin: open a node, then **Server → Decoy site**, and upload a ZIP/TAR archive or choose the built-in page. The panel's own public address keeps the built-in page.
 
 For nodes, set `MISTGATE_ROLE=node` in `ubuntu/.env` so the base opens `80/443`, then add the node in the panel. With the hardened base (root login and password auth closed, custom SSH port), use the manual one-time command from **Nodes → Add node**, or add the panel key plus `MISTGATE_PANEL_SSH_NOPASSWD=true` for the SSH auto-install. The module guide has both paths.
+
+On Windows, `mistgate/windows/mistgate-node-setup.cmd` prepares a fresh node from one window: it asks for the IPv4 address, the current root password and the key folder, generates the root/deploy passwords and a new SSH port, runs `ubuntu/setup-ubuntu.sh` with `MISTGATE_ROLE=node`, checks the result, and saves a ready env file in `%USERPROFILE%\Desktop\mistgate-nodes`.
 
 Updates use the same signed-release verification and keep an automatic rollback:
 

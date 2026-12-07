@@ -25,6 +25,13 @@ end_of_line = lf
 indent_style = space
 indent_size = 2
 
+# Windows PowerShell 5.1 reads non-ASCII .ps1 files only with a BOM.
+[*.ps1]
+charset = utf-8-bom
+end_of_line = lf
+indent_style = space
+indent_size = 2
+
 [Makefile]
 indent_style = tab
 

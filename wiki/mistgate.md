@@ -284,6 +284,75 @@ The base then opens `80/tcp` and `443/tcp` in UFW. Do not add those rules by han
 
 The panel's installer itself opens `80/tcp`, `443/tcp` and `443/udp` in an active UFW (or the same in active firewalld zones), installs `nftables` when missing, transfers the signed agent, enrolls it with a one-time token over stdin, writes the `mistgate-node` unit and waits up to two minutes for the connection.
 
+### Windows: One-Shot Node Setup
+
+On Windows, `mistgate/windows/mistgate-node-setup.cmd` runs the whole `ubuntu/` node profile from one
+window. It is a convenience wrapper, not a separate provisioning path: the server is still configured
+by `ubuntu/setup-ubuntu.sh`.
+
+Requirements: Windows 10/11 with PowerShell 5.1, a checkout of this repository, and the private key
+that matches the deploy public key. `plink.exe` is used for the first password login; if it is
+missing, the script offers to download the signed PuTTY build into `%LOCALAPPDATA%`.
+
+Run:
+
+```text
+mistgate\windows\mistgate-node-setup.cmd
+```
+
+It asks for:
+
+* the server IPv4 address;
+* the current SSH port (default `22`) and the current root password;
+* the deploy public key: an index from the keys found in `D:\ssh`, a path to a `.pub` file, or a
+  pasted `ssh-ed25519 ...` line;
+* the server name (default `node-<ip-with-dashes>`);
+* the new SSH port (Enter = random `10001-65535`);
+* optionally, the panel public key from **Nodes → Add node → Ключ панели**.
+
+The script generates new root and deploy passwords, shows a summary, and asks for `yes`. It then
+copies the env file and both scripts to `/root/mistgate-node-setup`, runs `setup-ubuntu.sh`, runs the
+read-only `check-setup.sh`, and verifies the new port and key login.
+
+The result is saved outside the repository:
+
+```text
+%USERPROFILE%\Desktop\mistgate-nodes\<server-name>.env
+%USERPROFILE%\Desktop\mistgate-nodes\mistgate-node-<timestamp>.log
+```
+
+The env file has exactly the fields the base module needs:
+
+```env
+ROOT_PASSWORD=...
+USER_NAME=deploy
+USER_PASSWORD=...
+PORT_SSH=...
+SSH_PUB="ssh-ed25519 AAAA... user"
+SERVER_NAME=node-spb-1
+
+MISTGATE_ROLE=node
+MISTGATE_PANEL_SSH_PUB=...
+MISTGATE_PANEL_SSH_NOPASSWD=true
+DISABLE_IPV6=false
+IPV6_INTERFACE=
+```
+
+If the panel key was provided, `MISTGATE_PANEL_SSH_NOPASSWD=true`; otherwise it is `false` and the
+panel uses the manual one-time command.
+
+Before typing `yes`, open the new SSH port in the provider firewall. The script enables UFW and moves
+sshd to that port; a provider firewall that still blocks it makes the server unreachable even though
+the setup succeeded. The node profile adds `80/tcp` and `443/tcp`; also allow `443/udp` if you plan to
+use Hysteria2.
+
+The first connection trusts the server's SSH host key on first use (TOFU); compare the fingerprint in
+the log with the provider console if that matters. The current root password stops working when the
+script finishes; the new one is in the env file. The log does not contain passwords.
+
+Then continue in the panel: **Nodes → Add node**, the IPv4 address, `PORT_SSH`, login `deploy`, method
+**Ключ панели** (or the manual command). Decoy sites are uploaded per node in **Сервер → Сайт-ширма**.
+
 ### After the Node Connects
 
 The node appears in **Nodes** with status **Работает**. Add a profile to it (**Добавить профиль на …**), then create users and groups. Until a node has at least one profile, users do not receive it.

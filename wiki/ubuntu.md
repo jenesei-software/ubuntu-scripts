@@ -164,6 +164,10 @@ Then add the node in the panel and run the one-time `enroll`/`install` command i
 
 The node profile never opens `443/udp` directly: the panel's installer or the agent opens the exact profile ports and can remove its own rules later.
 
+On Windows, `mistgate/windows/mistgate-node-setup.cmd` collects this env, runs `setup-ubuntu.sh` with
+`MISTGATE_ROLE=node` and verifies the new SSH access. See
+[mistgate.md](mistgate.md#windows-one-shot-node-setup).
+
 ## Existing Servers: Disable SSH Password Login
 
 An older version of this module might not have disabled SSH password login because its configuration file had the wrong priority. Update the repository and run the repair script; it reads `PORT_SSH`, `USER_NAME`, and `SSH_PUB` from `ubuntu/.env` automatically:
