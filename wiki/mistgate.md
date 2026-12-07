@@ -287,8 +287,9 @@ The panel's installer itself opens `80/tcp`, `443/tcp` and `443/udp` in an activ
 ### Windows: One-Shot Node Setup
 
 On Windows, `mistgate/windows/mistgate-node-setup.cmd` runs the whole `ubuntu/` node profile from one
-window. It is a convenience wrapper, not a separate provisioning path: the server is still configured
-by `ubuntu/setup-ubuntu.sh`.
+file. It is a convenience wrapper, not a separate provisioning path: the server is still configured
+by `ubuntu/setup-ubuntu.sh`. The batch launcher embeds the PowerShell part, so there is nothing else
+to copy.
 
 Requirements: Windows 10/11 with PowerShell 5.1, a checkout of this repository, and the private key
 that matches the deploy public key. `plink.exe` is used for the first password login; if it is
@@ -307,12 +308,24 @@ It asks for:
 * the deploy public key: a path to a `.pub` file, a folder with keys, a pasted `ssh-ed25519 ...`
   line, or Enter to take it from the clipboard. No folder is assumed;
 * the server name (default `node-<ip-with-dashes>`);
-* the new SSH port (Enter = random `10001-65535`);
-* optionally, the panel public key from **Nodes → Add node → Ключ панели**.
+* the new SSH port (Enter = random `10001-65535`).
 
 The script generates new root and deploy passwords, shows a summary, and asks for `yes`. It then
-copies the env file and both scripts to `/root/mistgate-node-setup`, runs `setup-ubuntu.sh`, runs the
-read-only `check-setup.sh`, and verifies the new port and key login.
+copies the env file and both Ubuntu scripts to `/root/mistgate-node-setup` and runs
+`setup-ubuntu.sh`.
+
+The panel key cannot be obtained before the node listens on the new SSH port. The script keeps the
+root SSH session open and asks for that key **after** the base setup, when the panel can reach the
+node:
+
+1. In the panel open **Nodes → Add node**, enter the address, `PORT_SSH` and login `deploy`.
+2. The panel checks the new SSH and shows its key.
+3. Paste the key into the waiting prompt. The script installs it in the same root session, writes
+   passwordless sudo, updates the env file, and runs the read-only `check-setup.sh`.
+4. Press Enter instead to skip; then use the panel's manual one-time command.
+
+This order avoids a second SSH login and the deploy password: the key is installed while the original
+root session is still alive.
 
 The result is saved outside the repository:
 
@@ -338,8 +351,8 @@ DISABLE_IPV6=false
 IPV6_INTERFACE=
 ```
 
-If the panel key was provided, `MISTGATE_PANEL_SSH_NOPASSWD=true`; otherwise it is `false` and the
-panel uses the manual one-time command.
+If you pasted the panel key, the file records it and `MISTGATE_PANEL_SSH_NOPASSWD=true`; if you
+skipped it, the fields stay empty and `false`, and the panel uses the manual one-time command.
 
 Before typing `yes`, open the new SSH port in the provider firewall. The script enables UFW and moves
 sshd to that port; a provider firewall that still blocks it makes the server unreachable even though

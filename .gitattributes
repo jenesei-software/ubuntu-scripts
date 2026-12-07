@@ -4,6 +4,10 @@
 
 *.sh text eol=lf
 
+# cmd.exe parses batch files reliably only with CRLF.
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
 # Explicitly binary - never normalize
 *.avif binary
 *.eot binary

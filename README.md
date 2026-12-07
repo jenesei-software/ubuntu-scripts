@@ -71,8 +71,7 @@ Service user model: [wiki/service-users.md](wiki/service-users.md)
 |   |-- setup-mistgate.sh
 |   |-- update-mistgate.sh
 |   `-- windows/
-|       |-- mistgate-node-setup.cmd
-|       `-- mistgate-node-setup.ps1
+|       `-- mistgate-node-setup.cmd
 |-- netdata/
 |   |-- env.example
 |   |-- check-setup.sh
