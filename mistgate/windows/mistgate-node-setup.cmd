@@ -63,6 +63,7 @@ $script:UserName = 'deploy'
 $script:LogFile = $null
 $script:EnvFile = $null
 $script:PanelKeyApplied = ''
+$script:PostKeyScript = ''
 $script:LastOutput = New-Object System.Collections.Generic.List[string]
 
 $desktop = [Environment]::GetFolderPath('Desktop')
@@ -616,33 +617,35 @@ function Build-Payload {
   $lines.Add('set +a')
   $lines.Add('echo')
   $lines.Add("echo 'MG_PANEL_KEY_PROMPT'")
-  $lines.Add('if IFS= read -r MG_PANEL_KEY; then')
-  $lines.Add('  MG_PANEL_KEY="${MG_PANEL_KEY%$''\r''}"')
-  $lines.Add('  if [ -n "$MG_PANEL_KEY" ]; then')
-  $lines.Add('    install -d -m 0700 -o "$USER_NAME" -g "$USER_NAME" "/home/$USER_NAME/.ssh"')
-  $lines.Add('    touch "/home/$USER_NAME/.ssh/authorized_keys"')
-  $lines.Add('    chmod 600 "/home/$USER_NAME/.ssh/authorized_keys"')
-  $lines.Add('    chown "$USER_NAME:$USER_NAME" "/home/$USER_NAME/.ssh/authorized_keys"')
-  $lines.Add('    if ! grep -Fqx -- "$MG_PANEL_KEY" "/home/$USER_NAME/.ssh/authorized_keys"; then')
-  $lines.Add('      printf ''%s\n'' "$MG_PANEL_KEY" >> "/home/$USER_NAME/.ssh/authorized_keys"')
-  $lines.Add('    fi')
-  $lines.Add('    mg_sudoers_temp="$(mktemp)"')
-  $lines.Add('    chmod 0440 "$mg_sudoers_temp"')
-  $lines.Add('    printf ''%s\n'' \')
-  $lines.Add('      ''# Managed by ubuntu-scripts: Mistgate panel SSH installer'' \')
-  $lines.Add('      "$USER_NAME ALL=(ALL) NOPASSWD:ALL" > "$mg_sudoers_temp"')
-  $lines.Add('    if visudo -cf "$mg_sudoers_temp" >/dev/null 2>&1; then')
-  $lines.Add('      install -m 0440 "$mg_sudoers_temp" /etc/sudoers.d/90-mistgate-panel')
-  $lines.Add('      printf ''MISTGATE_PANEL_SSH_PUB=%s\n'' "$(printf ''%q'' "$MG_PANEL_KEY")" >> /root/mistgate-node-setup/ubuntu.env')
-  $lines.Add('      printf ''%s\n'' ''MISTGATE_PANEL_SSH_NOPASSWD=true'' >> /root/mistgate-node-setup/ubuntu.env')
-  $lines.Add("      echo 'MG_PANEL_KEY=installed'")
-  $lines.Add('    else')
-  $lines.Add("      echo 'MG_PANEL_KEY=invalid_sudoers'")
-  $lines.Add('    fi')
-  $lines.Add('    rm -f "$mg_sudoers_temp"')
-  $lines.Add('  else')
-  $lines.Add("    echo 'MG_PANEL_KEY=skipped'")
+  $lines.Add("IFS= read -r MG_PANEL_KEY || MG_PANEL_KEY=''")
+  return (($lines -join "`n") + "`n")
+}
+
+function Build-PostKeyScript {
+  $lines = New-Object System.Collections.Generic.List[string]
+  $lines.Add('MG_PANEL_KEY="${MG_PANEL_KEY%$''\r''}"')
+  $lines.Add('if [ -n "$MG_PANEL_KEY" ]; then')
+  $lines.Add('  install -d -m 0700 -o "$USER_NAME" -g "$USER_NAME" "/home/$USER_NAME/.ssh"')
+  $lines.Add('  touch "/home/$USER_NAME/.ssh/authorized_keys"')
+  $lines.Add('  chmod 600 "/home/$USER_NAME/.ssh/authorized_keys"')
+  $lines.Add('  chown "$USER_NAME:$USER_NAME" "/home/$USER_NAME/.ssh/authorized_keys"')
+  $lines.Add('  if ! grep -Fqx -- "$MG_PANEL_KEY" "/home/$USER_NAME/.ssh/authorized_keys"; then')
+  $lines.Add('    printf ''%s\n'' "$MG_PANEL_KEY" >> "/home/$USER_NAME/.ssh/authorized_keys"')
   $lines.Add('  fi')
+  $lines.Add('  mg_sudoers_temp="$(mktemp)"')
+  $lines.Add('  chmod 0440 "$mg_sudoers_temp"')
+  $lines.Add('  printf ''%s\n'' \')
+  $lines.Add('    ''# Managed by ubuntu-scripts: Mistgate panel SSH installer'' \')
+  $lines.Add('    "$USER_NAME ALL=(ALL) NOPASSWD:ALL" > "$mg_sudoers_temp"')
+  $lines.Add('  if visudo -cf "$mg_sudoers_temp" >/dev/null 2>&1; then')
+  $lines.Add('    install -m 0440 "$mg_sudoers_temp" /etc/sudoers.d/90-mistgate-panel')
+  $lines.Add('    printf ''MISTGATE_PANEL_SSH_PUB=%s\n'' "$(printf ''%q'' "$MG_PANEL_KEY")" >> /root/mistgate-node-setup/ubuntu.env')
+  $lines.Add('    printf ''%s\n'' ''MISTGATE_PANEL_SSH_NOPASSWD=true'' >> /root/mistgate-node-setup/ubuntu.env')
+  $lines.Add("    echo 'MG_PANEL_KEY=installed'")
+  $lines.Add('  else')
+  $lines.Add("    echo 'MG_PANEL_KEY=invalid_sudoers'")
+  $lines.Add('  fi')
+  $lines.Add('  rm -f "$mg_sudoers_temp"')
   $lines.Add('else')
   $lines.Add("  echo 'MG_PANEL_KEY=skipped'")
   $lines.Add('fi')
@@ -976,6 +979,7 @@ function Invoke-Main {
   Write-Log OK "Env-файл сохранён: $script:EnvFile"
 
   $payload = Build-Payload -EnvText $envText
+  $script:PostKeyScript = Build-PostKeyScript
 
   $script:NodeAddress = $Address
   $script:NodePort = $newPort
@@ -990,11 +994,13 @@ function Invoke-Main {
     Write-Host 'Enter = пропустить и поставить агент ручной командой.' -ForegroundColor DarkGray
     while ($true) {
       $answer = Read-Host 'Ключ панели'
-      if ([string]::IsNullOrWhiteSpace($answer)) { return '' }
+      if ([string]::IsNullOrWhiteSpace($answer)) {
+        return ("`n" + $script:PostKeyScript)
+      }
       $answer = $answer.Trim().Trim('"')
       if (Test-PublicKey $answer) {
         $script:PanelKeyApplied = $answer
-        return $answer
+        return ($answer + "`n" + $script:PostKeyScript)
       }
       Write-Log WARN 'Не похоже на OpenSSH public key. Скопируйте строку из панели.'
     }
@@ -1004,10 +1010,6 @@ function Invoke-Main {
   $code = Invoke-Plink -Plink $plink -Target ("root@{0}" -f $Address) -Port $InitialPort `
     -Password $rootPassword -HostKey $hostKey -RemoteCommand 'bash -s' -StdIn $payload `
     -WaitMarker 'MG_PANEL_KEY_PROMPT' -OnMarker $panelKeyPrompt -KeepStdinOpen
-  if ($code -ne 0) {
-    Fail "setup-ubuntu.sh завершился с кодом $code. Смотрите лог: $script:LogFile"
-  }
-
   if ($script:PanelKeyApplied) {
     if ($script:LastOutput -contains 'MG_PANEL_KEY=installed') {
       $envText = New-NodeEnvText -RootPassword $rootPasswordNew -UserPassword $userPassword `
@@ -1018,6 +1020,10 @@ function Invoke-Main {
       $script:PanelKeyApplied = ''
       Write-Log WARN 'Ключ панели не установлен. Используйте ручную команду из панели.'
     }
+  }
+
+  if ($code -ne 0) {
+    Fail "setup-ubuntu.sh завершился с кодом $code. Смотрите лог: $script:LogFile"
   }
 
   Write-Log OK 'setup-ubuntu.sh завершён.'
@@ -1102,9 +1108,15 @@ function Invoke-SelfTest {
   Assert-Equal 'payload setup marker' ([string]$true) ([string]$payload.Contains('MG_SETUP_EOF'))
   Assert-Equal 'payload check marker' ([string]$true) ([string]$payload.Contains('MG_CHECK_EOF'))
   Assert-Equal 'payload lf only' ([string]$false) ([string]$payload.Contains("`r"))
+  $postKeyScript = Build-PostKeyScript
+  Assert-Equal 'post-key script' ([string]$true) ([string]$postKeyScript.Contains('MG_PANEL_KEY=installed'))
+  Assert-Equal 'post-key lf only' ([string]$false) ([string]$postKeyScript.Contains("`r"))
   $payloadPath = Join-Path $env:TEMP 'mistgate-payload-selftest.sh'
   [IO.File]::WriteAllText($payloadPath, $payload, $script:Utf8NoBom)
   Write-Host "  payload: $payloadPath"
+  $postKeyPath = Join-Path $env:TEMP 'mistgate-postkey-selftest.sh'
+  [IO.File]::WriteAllText($postKeyPath, $postKeyScript, $script:Utf8NoBom)
+  Write-Host "  post-key: $postKeyPath"
 
   $processCode = Invoke-Logged -Exe $env:ComSpec -Arguments '/d /c "echo mg-selftest"' -Quiet
   Assert-Equal 'process exit' '0' ([string]$processCode)
